@@ -64,12 +64,15 @@ $(call gb_LinkTarget__static_lib_dummy_depend,unoembind)
 $(eval $(call gb_Executable_add_ldflags,soffice_bin,\
 	-s EXPORTED_FUNCTIONS=["_main"$(COMMA)"_libreofficekit_hook"$(COMMA)"_libreofficekit_hook_2"$(COMMA)"_lok_preinit"$(COMMA)"_lok_preinit_2"$(COMMA)"_lok_documentLoad"$(COMMA)"_lok_documentLoadWithOptions"$(COMMA)"_lok_documentSaveAs"$(COMMA)"_lok_documentDestroy"$(COMMA)"_lok_destroy"$(COMMA)"_lok_getError"$(COMMA)"_lok_documentGetParts"$(COMMA)"_lok_documentGetPart"$(COMMA)"_lok_documentSetPart"$(COMMA)"_lok_documentGetDocumentType"$(COMMA)"_lok_documentGetDocumentSize"$(COMMA)"_lok_documentInitializeForRendering"$(COMMA)"_lok_documentPaintTile"$(COMMA)"_lok_documentGetTileMode"$(COMMA)"_lok_documentGetTextSelection"$(COMMA)"_lok_documentSetTextSelection"$(COMMA)"_lok_documentGetSelectionType"$(COMMA)"_lok_documentResetSelection"$(COMMA)"_lok_documentPostMouseEvent"$(COMMA)"_lok_documentPostKeyEvent"$(COMMA)"_lok_documentPostUnoCommand"$(COMMA)"_lok_documentGetCommandValues"$(COMMA)"_lok_documentGetPartPageRectangles"$(COMMA)"_lok_documentGetPartInfo"$(COMMA)"_lok_documentGetPartName"$(COMMA)"_lok_documentPaste"$(COMMA)"_lok_documentSetClientZoom"$(COMMA)"_lok_documentSetClientVisibleArea"$(COMMA)"_lok_documentGetA11yFocusedParagraph"$(COMMA)"_lok_documentGetA11yCaretPosition"$(COMMA)"_lok_documentSetAccessibilityState"$(COMMA)"_lok_documentGetDataArea"$(COMMA)"_lok_documentGetEditMode"$(COMMA)"_lok_documentSetEditMode"$(COMMA)"_lok_documentCreateView"$(COMMA)"_lok_documentCreateViewWithOptions"$(COMMA)"_lok_documentDestroyView"$(COMMA)"_lok_documentSetView"$(COMMA)"_lok_documentGetView"$(COMMA)"_lok_documentGetViewsCount"$(COMMA)"_lok_enableSyncEvents"$(COMMA)"_lok_disableSyncEvents"$(COMMA)"_lok_runLoop"$(COMMA)"_lok_documentRegisterCallback"$(COMMA)"_lok_documentUnregisterCallback"$(COMMA)"_lok_hasCallbackEvents"$(COMMA)"_lok_getCallbackEventCount"$(COMMA)"_lok_pollCallback"$(COMMA)"_lok_clearCallbackQueue"$(COMMA)"_lok_flushCallbacks"$(COMMA)"_malloc"$(COMMA)"_free"] -Wl$(COMMA)--whole-archive $(call gb_StaticLibrary_get_target,unoembind) -Wl$(COMMA)--no-whole-archive \
 ))
-ifeq ($(ENABLE_QT6),TRUE)
+# MODULARIZE wraps the Emscripten output in a factory function, allowing
+# proper async initialization and multiple instantiations if needed.
+# EXPORT_ES6 outputs ES6 module format with import/export syntax.
+# EXPORT_NAME defines the name for the default export factory function.
 $(eval $(call gb_Executable_add_ldflags,soffice_bin, \
     -s MODULARIZE=1 \
-    -s EXPORT_NAME=soffice_entry \
+    -s EXPORT_ES6=1 \
+    -s EXPORT_NAME=createSofficeModule \
 ))
-endif
 
 $(call gb_Executable_get_linktarget_target,soffice_bin): \
     $(gb_CustomTarget_workdir)/static/unoembind/bindings_uno.js \

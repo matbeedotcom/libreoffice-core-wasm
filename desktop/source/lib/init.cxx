@@ -232,6 +232,7 @@
 #include <svtools/acceleratorexecute.hxx>
 
 #include <tools/hostfilter.hxx>
+#include <tools/debug.hxx>
 
 using namespace css;
 using namespace vcl;
@@ -2656,12 +2657,13 @@ static LibreOfficeKitDocument* lo_documentLoadWithOptions(LibreOfficeKit* pThis,
 
     SolarMutexGuard aGuard;
 
-    // Set operation type and prepare for potential abort
-    comphelper::LibreOfficeKit::setCurrentOperation(
-        comphelper::LibreOfficeKit::OperationType::Load);
-    comphelper::ScopeGuard operationCleanup([&]() {
-        comphelper::LibreOfficeKit::resetAbortOperation();
-    });
+    // TEMPORARILY DISABLED: Abort mechanism causing WASM memory issues
+    // TODO: Re-enable once SharedArrayBuffer alignment is fixed
+    // comphelper::LibreOfficeKit::setCurrentOperation(
+    //     comphelper::LibreOfficeKit::OperationType::Load);
+    // comphelper::ScopeGuard operationCleanup([&]() {
+    //     comphelper::LibreOfficeKit::resetAbortOperation();
+    // });
 
     static int nDocumentIdCounter = 0;
 
@@ -9727,7 +9729,7 @@ void lok_setOperationTimeout(int timeoutMs)
 SAL_JNI_EXPORT
 const char* lok_getOperationState()
 {
-    static thread_local char sState[16];
+    static char sState[16];
 
     if (comphelper::LibreOfficeKit::isAbortOperation())
     {

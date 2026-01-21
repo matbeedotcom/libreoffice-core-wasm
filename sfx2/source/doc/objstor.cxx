@@ -881,8 +881,10 @@ ErrCode SfxObjectShell::HandleFilter( SfxMedium* pMedium, SfxObjectShell const *
     SfxItemSet& rSet = pMedium->GetItemSet();
     const SfxStringItem* pOptions = rSet.GetItem(SID_FILE_FILTEROPTIONS, false);
     const SfxUnoAnyItem* pData = rSet.GetItem(SID_FILTER_DATA, false);
-    const bool bTiledRendering = comphelper::LibreOfficeKit::isActive();
-    if ( !pData && (bTiledRendering || !pOptions) )
+    // Only trigger filter options dialog if neither FilterData nor FilterOptions is set.
+    // The previous logic (bTiledRendering || !pOptions) would always trigger the dialog
+    // in LOK mode even when FilterOptions was provided, which breaks headless WASM usage.
+    if ( !pData && !pOptions )
     {
         css::uno::Reference< XMultiServiceFactory > xServiceManager = ::comphelper::getProcessServiceFactory();
         css::uno::Reference< XNameAccess > xFilterCFG;

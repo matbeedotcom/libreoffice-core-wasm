@@ -42,6 +42,7 @@
 #include <com/sun/star/task/DocumentMSPasswordRequest2.hpp>
 
 #include <com/sun/star/document/FilterOptionsRequest.hpp>
+#include <com/sun/star/document/XInteractionFilterOptions.hpp>
 
 #include "../../inc/lib/init.hxx"
 
@@ -343,11 +344,10 @@ bool LOKInteractionHandler::handleMacroConfirmationRequest(const uno::Reference<
     task::DocumentMacroConfirmationRequest aConfirmRequest;
     if (request >>= aConfirmRequest)
     {
-        auto xInteraction(task::InteractionHandler::createWithParent(comphelper::getProcessComponentContext(), nullptr));
-
-        if (xInteraction.is())
-            xInteraction->handleInteractionRequest(xRequest);
-
+        // In headless/API mode, we don't show macro confirmation dialogs.
+        // Just approve to continue (macros will be disabled by default security settings anyway).
+        uno::Sequence<uno::Reference<task::XInteractionContinuation>> const &rContinuations = xRequest->getContinuations();
+        selectApproved(rContinuations);
         return true;
     }
     return false;
@@ -360,11 +360,10 @@ bool LOKInteractionHandler::handlePackageReparationRequest(const uno::Reference<
     document::BrokenPackageRequest aBrokenPackageRequest;
     if (request >>= aBrokenPackageRequest)
     {
-        auto xInteraction(task::InteractionHandler::createWithParent(comphelper::getProcessComponentContext(), nullptr));
-
-        if (xInteraction.is())
-            xInteraction->handleInteractionRequest(xRequest);
-
+        // In headless/API mode, we don't show package reparation dialogs.
+        // Just approve to attempt repair automatically.
+        uno::Sequence<uno::Reference<task::XInteractionContinuation>> const &rContinuations = xRequest->getContinuations();
+        selectApproved(rContinuations);
         return true;
     }
     return false;
@@ -380,11 +379,10 @@ bool LOKInteractionHandler::handleLoadReadOnlyRequest(const uno::Reference<task:
         aLoadReadOnlyRequest.Name == "LoadReadOnlyRequest" &&
         (aLoadReadOnlyRequest.Value >>= aFileName))
     {
-        auto xInteraction(task::InteractionHandler::createWithParent(comphelper::getProcessComponentContext(), nullptr));
-
-        if (xInteraction.is())
-            xInteraction->handleInteractionRequest(xRequest);
-
+        // In headless/API mode, we don't show load read-only dialogs.
+        // Just approve to continue loading (read-only if necessary).
+        uno::Sequence<uno::Reference<task::XInteractionContinuation>> const &rContinuations = xRequest->getContinuations();
+        selectApproved(rContinuations);
         return true;
     }
     return false;
@@ -396,13 +394,31 @@ bool LOKInteractionHandler::handleFilterOptionsRequest(const uno::Reference<task
     uno::Any const request(xRequest->getRequest());
     if (request >>= aFilterOptionsRequest)
     {
-        uno::Reference< task::XInteractionHandler2 > xInteraction(
-            task::InteractionHandler::createWithParent(
-                ::comphelper::getProcessComponentContext(), nullptr));
-
-        if (xInteraction.is())
-            xInteraction->handleInteractionRequest(xRequest);
-
+        // In headless/API mode, we don't show filter dialogs.
+        // Just select the filter options continuation to proceed with defaults
+        // (the filter options should have been provided via load options).
+        uno::Sequence<uno::Reference<task::XInteractionContinuation>> const &rContinuations = xRequest->getContinuations();
+        for (auto const & cont : rContinuations)
+        {
+            uno::Reference<document::XInteractionFilterOptions> xFilterOptions(cont, uno::UNO_QUERY);
+            if (xFilterOptions.is())
+            {
+                // Use the filter options that were passed in the request (if any)
+                xFilterOptions->setFilterOptions(aFilterOptionsRequest.rProperties);
+                xFilterOptions->select();
+                return true;
+            }
+        }
+        // No filter options continuation, try abort
+        for (auto const & cont : rContinuations)
+        {
+            uno::Reference<task::XInteractionAbort> xAbort(cont, uno::UNO_QUERY);
+            if (xAbort.is())
+            {
+                xAbort->select();
+                return true;
+            }
+        }
         return true;
     }
     return false;

@@ -220,6 +220,9 @@ bool PDFIRawAdaptor::parse( const uno::Reference<io::XInputStream>&       xInput
                             const OUString&                          rURL,
                             const OUString&                          rFilterOptions )
 {
+    fprintf(stderr, "[PDFIMPORT] PDFIRawAdaptor::parse() CALLED, hasInput=%d, URL=%s\n",
+            xInput.is() ? 1 : 0, OUStringToOString(rURL, RTL_TEXTENCODING_UTF8).getStr());
+
     // container for metaformat
     auto pSink = std::make_shared<PDFIProcessor>(xStatus, m_xContext);
 
@@ -259,6 +262,7 @@ sal_Bool SAL_CALL PDFIRawAdaptor::importer( const uno::Sequence< beans::Property
                                             const uno::Reference< xml::sax::XDocumentHandler >& rHdl,
                                             const uno::Sequence< OUString >&               /*rUserData*/ )
 {
+    fprintf(stderr, "[PDFIMPORT] PDFIRawAdaptor::importer() CALLED\n");
     // get the InputStream carrying the PDF content
     uno::Reference< io::XInputStream > xInput;
     uno::Reference< task::XStatusIndicator > xStatus;

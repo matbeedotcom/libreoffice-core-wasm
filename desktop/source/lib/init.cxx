@@ -2819,6 +2819,17 @@ static LibreOfficeKitDocument* lo_documentLoadWithOptions(LibreOfficeKit* pThis,
 
         OutputDevice::StartTrackingFontMappingUse();
 
+        // Debug: log media descriptor properties being passed
+        for (sal_Int32 i = 0; i < aFilterOptions.getLength(); ++i)
+        {
+            OUString aVal;
+            aFilterOptions[i].Value >>= aVal;
+            fprintf(stderr, "[LOK C++] MediaDescriptor[%d]: %s = %s\n",
+                    (int)i,
+                    OUStringToOString(aFilterOptions[i].Name, RTL_TEXTENCODING_UTF8).getStr(),
+                    OUStringToOString(aVal, RTL_TEXTENCODING_UTF8).getStr());
+        }
+
         const int nThisDocumentId = nDocumentIdCounter++;
         SfxViewShell::SetCurrentDocId(ViewShellDocId(nThisDocumentId));
         uno::Reference<lang::XComponent> xComponent = xComponentLoader->loadComponentFromURL(

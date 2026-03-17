@@ -61,6 +61,14 @@ bool XmlFilterAdaptor::importImpl( const Sequence< css::beans::PropertyValue >& 
 {
     OUString udConvertClass    = msUserData[0];
     const OUString sXMLImportService = msUserData[2];
+    fprintf(stderr, "[XMLFILTERADAPTOR] importImpl ENTER: udConvertClass=%s, sXMLImportService=%s\n",
+            OUStringToOString(udConvertClass, RTL_TEXTENCODING_UTF8).getStr(),
+            OUStringToOString(sXMLImportService, RTL_TEXTENCODING_UTF8).getStr());
+    for (sal_Int32 i = 0; i < msUserData.getLength(); ++i)
+    {
+        fprintf(stderr, "[XMLFILTERADAPTOR] UserData[%d] = %s\n", (int)i,
+                OUStringToOString(msUserData[i], RTL_TEXTENCODING_UTF8).getStr());
+    }
     sal_Int32 nSteps= 0;
 
     utl::MediaDescriptor aMediaMap(aDescriptor);
@@ -121,12 +129,17 @@ bool XmlFilterAdaptor::importImpl( const Sequence< css::beans::PropertyValue >& 
 
     // Creating a ConverterBridge instance
 
+    fprintf(stderr, "[XMLFILTERADAPTOR] Creating ConverterBridge: %s\n",
+            OUStringToOString(udConvertClass, RTL_TEXTENCODING_UTF8).getStr());
     Reference< XInterface > xConvBridge(
         mxContext->getServiceManager()->createInstanceWithContext(udConvertClass, mxContext), UNO_QUERY);
     if (!xConvBridge.is()) {
+        fprintf(stderr, "[XMLFILTERADAPTOR] FAILED to create ConverterBridge: %s\n",
+                OUStringToOString(udConvertClass, RTL_TEXTENCODING_UTF8).getStr());
         SAL_WARN("filter.xmlfa", "XmlFilterAdaptor: unable to create service " << udConvertClass);
         return false;
     }
+    fprintf(stderr, "[XMLFILTERADAPTOR] ConverterBridge created OK\n");
     if (xStatusIndicator.is())
         xStatusIndicator->setValue(nSteps++);
 
@@ -171,9 +184,12 @@ bool XmlFilterAdaptor::importImpl( const Sequence< css::beans::PropertyValue >& 
     try {
         Reference < XFastParser > xFastParser( xFilter, UNO_QUERY ); // SvXMLImport subclasses
         Reference < XDocumentHandler > xDocHandler( xFilter, UNO_QUERY ); // XMLTransformer subclasses
+        fprintf(stderr, "[XMLFILTERADAPTOR] xConverter1=%d xConverter2=%d xFastParser=%d xDocHandler=%d\n",
+                (int)xConverter1.is(), (int)xConverter2.is(), (int)xFastParser.is(), (int)xDocHandler.is());
         assert(xFastParser || xDocHandler);
         if (xConverter2 && xFastParser)
         {
+            fprintf(stderr, "[XMLFILTERADAPTOR] Calling xConverter2->importer()\n");
             if (!xConverter2->importer(aDescriptor,xFastParser,msUserData)) {
                 if (xStatusIndicator.is())
                     xStatusIndicator->end();
@@ -182,6 +198,7 @@ bool XmlFilterAdaptor::importImpl( const Sequence< css::beans::PropertyValue >& 
         }
         else if (xConverter1 && xDocHandler)
         {
+            fprintf(stderr, "[XMLFILTERADAPTOR] Calling xConverter1->importer(docHandler)\n");
             if (!xConverter1->importer(aDescriptor,xDocHandler,msUserData)) {
                 if (xStatusIndicator.is())
                     xStatusIndicator->end();
@@ -190,6 +207,7 @@ bool XmlFilterAdaptor::importImpl( const Sequence< css::beans::PropertyValue >& 
         }
         else if (xConverter1 && xFastParser)
         {
+            fprintf(stderr, "[XMLFILTERADAPTOR] Calling xConverter1->importer(legacyDocHandler)\n");
             auto pImport = static_cast<SvXMLImport*>(xFastParser.get());
             Reference<XDocumentHandler> xLegacyDocHandler = new SvXMLLegacyToFastDocHandler(pImport);
             if (!xConverter1->importer(aDescriptor,xLegacyDocHandler,msUserData)) {
@@ -207,8 +225,10 @@ bool XmlFilterAdaptor::importImpl( const Sequence< css::beans::PropertyValue >& 
             return false;
         }
     }
-    catch( const Exception& )
+    catch( const Exception& e)
     {
+        fprintf(stderr, "[XMLFILTERADAPTOR] EXCEPTION: %s\n",
+                OUStringToOString(e.Message, RTL_TEXTENCODING_UTF8).getStr());
         TOOLS_WARN_EXCEPTION("filter.xmlfa", "XmlFilterAdaptor");
         if (xStatusIndicator.is())
                xStatusIndicator->end();
@@ -332,6 +352,8 @@ bool XmlFilterAdaptor::exportImpl( const Sequence< css::beans::PropertyValue >& 
 
 sal_Bool SAL_CALL XmlFilterAdaptor::filter( const Sequence< css::beans::PropertyValue >& aDescriptor )
 {
+    fprintf(stderr, "[XMLFILTERADAPTOR] filter() called, meType=%s\n",
+            meType == FILTER_EXPORT ? "EXPORT" : "IMPORT");
     return meType == FILTER_EXPORT ? exportImpl ( aDescriptor ) : importImpl ( aDescriptor );
 }
 void SAL_CALL XmlFilterAdaptor::cancel(  )

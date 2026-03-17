@@ -64,6 +64,12 @@
 #include <vector>
 #include <string.h>
 
+#ifdef __EMSCRIPTEN__
+#include <fpdfview.h>
+#include <fpdf_text.h>
+#include <vcl/filter/PDFiumLibrary.hxx>
+#endif
+
 using namespace com::sun::star;
 
 namespace pdfi
@@ -1046,6 +1052,389 @@ public:
 
 }
 
+#ifdef __EMSCRIPTEN__
+// ==========================================
+// WASM/Emscripten: Use pdfium C API directly
+// The xpdfimport subprocess cannot work in WASM because
+// osl_executeProcess_WithRedirectedIO is not available.
+// Instead, we use pdfium (already compiled into the WASM binary)
+// to extract text with positions, fonts, and colors.
+// ==========================================
+
+namespace {
+
+/// Strip PostScript subset prefix (e.g., "AAAAAA+TimesNewRoman" -> "TimesNewRoman")
+OUString lcl_stripSubsetPrefix(const OUString& rName)
+{
+    if (rName.getLength() > 7 && rName[6] == '+')
+        return rName.copy(7);
+    return rName;
+}
+
+/// Map PDF font descriptor flags to FontAttributes
+FontAttributes lcl_getFontAttributes(FPDF_TEXTPAGE pTextPage, int nCharIndex, double fFontSize)
+{
+    char aNameBuf[256] = {};
+    int nFontFlags = 0;
+    unsigned long nNameLen = FPDFText_GetFontInfo(pTextPage, nCharIndex,
+                                                   aNameBuf, sizeof(aNameBuf), &nFontFlags);
+
+    OUString aFamilyName;
+    if (nNameLen > 1) // includes trailing NUL
+        aFamilyName = lcl_stripSubsetPrefix(
+            OUString::createFromAscii(aNameBuf));
+    if (aFamilyName.isEmpty())
+        aFamilyName = u"Arial"_ustr;
+
+    // PDF spec 1.7, Table 5.20 - Font descriptor flags:
+    // Bit 1 (0x1):   FixedPitch
+    // Bit 4 (0x8):   Script
+    // Bit 6 (0x20):  Nonsymbolic (bit 7 in 1-indexed)
+    // Bit 7 (0x40):  Italic
+    // Bit 19 (0x40000): ForceBold
+    bool bIsItalic = (nFontFlags & 0x40) != 0;
+
+    // Use FPDFText_GetFontWeight for more accurate weight
+    int nWeight = FPDFText_GetFontWeight(pTextPage, nCharIndex);
+    OUString aFontWeight;
+    if (nWeight <= 0 || (nWeight >= 350 && nWeight <= 450))
+        aFontWeight = u"normal"_ustr;
+    else if (nWeight < 200)
+        aFontWeight = u"100"_ustr;
+    else if (nWeight < 300)
+        aFontWeight = u"200"_ustr;
+    else if (nWeight < 350)
+        aFontWeight = u"300"_ustr;
+    else if (nWeight < 550)
+        aFontWeight = u"500"_ustr;
+    else if (nWeight < 650)
+        aFontWeight = u"600"_ustr;
+    else if (nWeight < 750)
+        aFontWeight = u"bold"_ustr;
+    else if (nWeight < 850)
+        aFontWeight = u"800"_ustr;
+    else
+        aFontWeight = u"900"_ustr;
+
+    return FontAttributes(aFamilyName, aFontWeight, bIsItalic, false, fFontSize, 1.0);
+}
+
+/// Read a file URL into a memory buffer
+bool lcl_readFileToBuffer(const OUString& rURL, std::vector<sal_uInt8>& rBuffer)
+{
+    osl::File aFile(rURL);
+    if (aFile.open(osl_File_OpenFlag_Read) != osl::File::E_None)
+        return false;
+
+    sal_uInt64 nSize = 0;
+    aFile.getSize(nSize);
+    if (nSize == 0)
+    {
+        aFile.close();
+        return false;
+    }
+
+    rBuffer.resize(static_cast<size_t>(nSize));
+    sal_uInt64 nBytesRead = 0;
+    aFile.read(rBuffer.data(), nSize, nBytesRead);
+    aFile.close();
+
+    return nBytesRead == nSize;
+}
+
+/// Import PDF using pdfium C API, calling ContentSink methods to build the Draw document
+bool pdfium_ImportFromFile(const OUString& rURL,
+                           const ContentSinkSharedPtr& rSink,
+                           const OUString& rPwd)
+{
+    fprintf(stderr, "[PDFIMPORT] pdfium_ImportFromFile ENTER\n");
+    SAL_WARN("sdext.pdfimport", "pdfium_ImportFromFile: ENTER - using in-process pdfium for WASM, URL=" << rURL);
+
+    // Ensure pdfium is initialized (VCL's singleton handles this)
+    auto pPDFiumLib = vcl::pdf::PDFiumLibrary::get();
+    if (!pPDFiumLib)
+    {
+        SAL_WARN("sdext.pdfimport", "pdfium_ImportFromFile: failed to get PDFium library");
+        return false;
+    }
+
+    // Read file into memory
+    std::vector<sal_uInt8> aFileData;
+    if (!lcl_readFileToBuffer(rURL, aFileData))
+    {
+        SAL_WARN("sdext.pdfimport", "pdfium_ImportFromFile: failed to read " << rURL);
+        return false;
+    }
+
+    // Convert password
+    OString aPwdUtf8;
+    if (!rPwd.isEmpty())
+        aPwdUtf8 = OUStringToOString(rPwd, RTL_TEXTENCODING_UTF8);
+
+    // Open document with pdfium
+    FPDF_DOCUMENT pDoc = FPDF_LoadMemDocument(aFileData.data(),
+                                               static_cast<int>(aFileData.size()),
+                                               aPwdUtf8.isEmpty() ? nullptr : aPwdUtf8.getStr());
+    if (!pDoc)
+    {
+        unsigned long nErr = FPDF_GetLastError();
+        SAL_WARN("sdext.pdfimport", "pdfium_ImportFromFile: FPDF_LoadMemDocument failed, error=" << nErr);
+        return false;
+    }
+
+    const int nPages = FPDF_GetPageCount(pDoc);
+    SAL_WARN("sdext.pdfimport", "pdfium_ImportFromFile: " << nPages << " pages, docPtr=" << pDoc);
+    rSink->setPageNum(nPages);
+
+    for (int nPageIdx = 0; nPageIdx < nPages; ++nPageIdx)
+    {
+        FPDF_PAGE pPage = FPDF_LoadPage(pDoc, nPageIdx);
+        if (!pPage)
+        {
+            SAL_WARN("sdext.pdfimport", "pdfium_ImportFromFile: failed to load page " << nPageIdx);
+            continue;
+        }
+
+        const double fPageWidth = FPDF_GetPageWidth(pPage);
+        const double fPageHeight = FPDF_GetPageHeight(pPage);
+
+        rSink->startPage(geometry::RealSize2D(fPageWidth, fPageHeight));
+
+        // Set initial transformation - identity matrix
+        // PDF coordinate system: origin at bottom-left, y increases upward
+        geometry::AffineMatrix2D aInitMat;
+        aInitMat.m00 = 1.0; aInitMat.m01 = 0.0; aInitMat.m02 = 0.0;
+        aInitMat.m10 = 0.0; aInitMat.m11 = 1.0; aInitMat.m12 = 0.0;
+        rSink->setTransformation(aInitMat);
+
+        FPDF_TEXTPAGE pTextPage = FPDFText_LoadPage(pPage);
+        if (!pTextPage)
+        {
+            SAL_WARN("sdext.pdfimport", "pdfium_ImportFromFile: failed to load text page " << nPageIdx);
+            FPDF_ClosePage(pPage);
+            rSink->endPage();
+            continue;
+        }
+
+        const int nChars = FPDFText_CountChars(pTextPage);
+        SAL_WARN("sdext.pdfimport", "pdfium_ImportFromFile: page " << nPageIdx
+                 << " has " << nChars << " chars, pageW=" << fPageWidth << " pageH=" << fPageHeight);
+
+        // Track current font/color to minimize setFont/setFillColor calls
+        OUString aCurFontName;
+        double fCurFontSize = -1.0;
+        int nCurFontWeight = -1;
+        bool bCurItalic = false;
+        unsigned int nCurR = 0, nCurG = 0, nCurB = 0, nCurA = 255;
+        bool bHasText = false;
+
+        for (int i = 0; i < nChars; ++i)
+        {
+            const unsigned int nUnicode = FPDFText_GetUnicode(pTextPage, i);
+            // Skip null, replacement char, and generated whitespace
+            if (nUnicode == 0 || nUnicode == 0xFFFD)
+                continue;
+
+            // Get character bounding box in PDF user space
+            double fLeft = 0, fRight = 0, fBottom = 0, fTop = 0;
+            if (!FPDFText_GetCharBox(pTextPage, i, &fLeft, &fRight, &fBottom, &fTop))
+                continue;
+
+            // Skip characters with zero-area boxes (typically spaces/newlines)
+            if (fLeft == fRight && fBottom == fTop)
+                continue;
+
+            const double fFontSize = FPDFText_GetFontSize(pTextPage, i);
+
+            // Get font info
+            char aFontNameBuf[256] = {};
+            int nFontFlags = 0;
+            FPDFText_GetFontInfo(pTextPage, i, aFontNameBuf, sizeof(aFontNameBuf), &nFontFlags);
+            OUString aFontName = OUString::createFromAscii(aFontNameBuf);
+            int nFontWeight = FPDFText_GetFontWeight(pTextPage, i);
+            bool bIsItalic = (nFontFlags & 0x40) != 0;
+
+            // Get fill color
+            unsigned int nR = 0, nG = 0, nB = 0, nA = 255;
+            FPDFText_GetFillColor(pTextPage, i, &nR, &nG, &nB, &nA);
+
+            // Check if font or color changed
+            bool bFontChanged = (aFontName != aCurFontName
+                                 || fFontSize != fCurFontSize
+                                 || nFontWeight != nCurFontWeight
+                                 || bIsItalic != bCurItalic);
+            bool bColorChanged = (nR != nCurR || nG != nCurG || nB != nCurB || nA != nCurA);
+
+            if (bFontChanged || bColorChanged)
+            {
+                if (bHasText)
+                    rSink->endText();
+
+                if (bFontChanged)
+                {
+                    FontAttributes aFont = lcl_getFontAttributes(pTextPage, i, fFontSize);
+                    rSink->setFont(aFont);
+
+                    aCurFontName = aFontName;
+                    fCurFontSize = fFontSize;
+                    nCurFontWeight = nFontWeight;
+                    bCurItalic = bIsItalic;
+                }
+
+                if (bColorChanged)
+                {
+                    rendering::ARGBColor aColor;
+                    aColor.Red = nR / 255.0;
+                    aColor.Green = nG / 255.0;
+                    aColor.Blue = nB / 255.0;
+                    aColor.Alpha = nA / 255.0;
+                    rSink->setFillColor(aColor);
+
+                    nCurR = nR; nCurG = nG; nCurB = nB; nCurA = nA;
+                }
+
+                bHasText = false;
+            }
+
+            // Convert unicode to OUString
+            OUStringBuffer aCharBuf;
+            if (nUnicode <= 0xFFFF)
+            {
+                aCharBuf.append(static_cast<sal_Unicode>(nUnicode));
+            }
+            else
+            {
+                // Supplementary plane: encode as surrogate pair
+                sal_uInt32 nCode = nUnicode - 0x10000;
+                aCharBuf.append(static_cast<sal_Unicode>(0xD800 + (nCode >> 10)));
+                aCharBuf.append(static_cast<sal_Unicode>(0xDC00 + (nCode & 0x3FF)));
+            }
+            OUString aChar = aCharBuf.makeStringAndClear();
+
+            // Character rect - note: pdfium GetCharBox returns
+            // left, right, bottom, top in PDF user space (origin bottom-left)
+            geometry::RealRectangle2D aRect;
+            aRect.X1 = fLeft;
+            aRect.Y1 = fBottom;
+            aRect.X2 = fRight;
+            aRect.Y2 = fTop;
+
+            // Get the character's transformation matrix for font orientation
+            geometry::Matrix2D aFontMatrix;
+            FS_MATRIX aMat;
+            if (FPDFText_GetMatrix(pTextPage, i, &aMat))
+            {
+                // The 2x2 part represents rotation/scaling
+                aFontMatrix.m00 = aMat.a;
+                aFontMatrix.m01 = aMat.c;
+                aFontMatrix.m10 = aMat.b;
+                aFontMatrix.m11 = aMat.d;
+            }
+            else
+            {
+                // Identity matrix for standard horizontal text
+                aFontMatrix.m00 = 1.0;
+                aFontMatrix.m01 = 0.0;
+                aFontMatrix.m10 = 0.0;
+                aFontMatrix.m11 = 1.0;
+            }
+
+            rSink->drawGlyphs(aChar, aRect, aFontMatrix, fFontSize);
+            bHasText = true;
+        }
+
+        if (bHasText)
+            rSink->endText();
+
+        FPDFText_ClosePage(pTextPage);
+        FPDF_ClosePage(pPage);
+        rSink->endPage();
+    }
+
+    FPDF_CloseDocument(pDoc);
+    return true;
+}
+
+} // anonymous namespace
+
+bool xpdf_ImportFromFile(const OUString& rURL,
+                         const ContentSinkSharedPtr& rSink,
+                         const uno::Reference<task::XInteractionHandler>& xIHdl,
+                         const OUString& rPwd,
+                         const uno::Reference<uno::XComponentContext>& xContext,
+                         const OUString& rFilterOptions)
+{
+    OSL_ASSERT(rSink);
+    (void)xIHdl;  // not needed for pdfium path
+    (void)xContext;
+    (void)rFilterOptions;
+
+    SAL_WARN("sdext.pdfimport", "xpdf_ImportFromFile (EMSCRIPTEN): URL=" << rURL);
+    fprintf(stderr, "[PDFIMPORT] xpdf_ImportFromFile CALLED (EMSCRIPTEN)\n");
+    return pdfium_ImportFromFile(rURL, rSink, rPwd);
+}
+
+// EMSCRIPTEN version: stream → temp file → pdfium
+bool xpdf_ImportFromStream( const uno::Reference< io::XInputStream >&         xInput,
+                            const ContentSinkSharedPtr&                       rSink,
+                            const uno::Reference<task::XInteractionHandler >& xIHdl,
+                            const OUString&                              rPwd,
+                            const uno::Reference< uno::XComponentContext >&   xContext,
+                            const OUString&                                   rFilterOptions )
+{
+    OSL_ASSERT(xInput.is());
+    OSL_ASSERT(rSink);
+    SAL_WARN("sdext.pdfimport", "xpdf_ImportFromStream (EMSCRIPTEN): converting stream to temp file");
+
+    // convert XInputStream to local temp file
+    oslFileHandle aFile = nullptr;
+    OUString aURL;
+    if( osl_createTempFile( nullptr, &aFile, &aURL.pData ) != osl_File_E_None )
+        return false;
+
+    // copy content, buffered...
+    const sal_uInt32 nBufSize = 4096;
+    uno::Sequence<sal_Int8> aBuf( nBufSize );
+    sal_uInt64 nBytes = 0;
+    sal_uInt64 nWritten = 0;
+    bool bSuccess = true;
+    do
+    {
+        try
+        {
+            nBytes = xInput->readBytes( aBuf, nBufSize );
+        }
+        catch( css::uno::Exception& )
+        {
+            osl_closeFile( aFile );
+            throw;
+        }
+        if( nBytes > 0 )
+        {
+            osl_writeFile( aFile, aBuf.getConstArray(), nBytes, &nWritten );
+            if( nWritten != nBytes )
+            {
+                bSuccess = false;
+                break;
+            }
+        }
+    }
+    while( nBytes == nBufSize );
+
+    osl_closeFile( aFile );
+
+    if ( bSuccess )
+        bSuccess = xpdf_ImportFromFile( aURL, rSink, xIHdl, rPwd, xContext, rFilterOptions );
+    osl_removeFile( aURL.pData );
+
+    return bSuccess;
+}
+
+#else // !__EMSCRIPTEN__
+// ==========================================
+// Non-WASM: Original xpdfimport subprocess path
+// ==========================================
+
 bool xpdf_ImportFromFile(const OUString& rURL,
                          const ContentSinkSharedPtr& rSink,
                          const uno::Reference<task::XInteractionHandler>& xIHdl,
@@ -1276,6 +1665,8 @@ bool xpdf_ImportFromStream( const uno::Reference< io::XInputStream >&         xI
 
     return bSuccess;
 }
+
+#endif // __EMSCRIPTEN__
 
 }
 

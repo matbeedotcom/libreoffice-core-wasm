@@ -37,6 +37,7 @@ $(eval $(call gb_Library_use_externals,pdfimport,\
     icu_headers \
     zlib \
     $(if $(filter-out WNT MACOSX,$(OS)),fontconfig) \
+    $(if $(filter PDFIUM,$(BUILD_TYPE)),pdfium) \
 ))
 
 ifeq ($(COM),MSC)

@@ -8,10 +8,14 @@
  */
 
 #include <comphelper/lok.hxx>
+#include <com/sun/star/util/CloseVetoException.hpp>
 #include <osl/process.h>
 #include <i18nlangtag/languagetag.hxx>
 #include <sal/log.hxx>
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <iostream>
 
 namespace comphelper::LibreOfficeKit
@@ -34,6 +38,14 @@ static bool g_bRangeHeaders(false);
 static bool g_bViewIdForVisCursorInvalidation(false);
 
 static bool g_bLocalRendering(false);
+
+// Operation abort state (atomic for thread safety with Web Workers)
+// NOTE: Use only 32-bit atomics for WASM SharedArrayBuffer compatibility
+// 64-bit atomics can cause alignment issues in pthread shared memory
+alignas(4) static std::atomic<int> g_eCurrentOperation{0}; // OperationType as int
+alignas(4) static std::atomic<int> g_bAbortOperation{0};   // Use int instead of bool for alignment
+alignas(4) static std::atomic<int> g_nOperationTimeoutMs{0};
+alignas(4) static std::atomic<int> g_nOperationStartMs{0}; // Start time offset (low 32 bits of epoch)
 
 static Compat g_eCompatFlags(Compat::none);
 
@@ -305,6 +317,16 @@ void statusIndicatorStart(const OUString& sText)
 
 void statusIndicatorSetValue(int percent)
 {
+    // TEMPORARILY DISABLED: Abort mechanism causing WASM memory issues
+    // TODO: Re-enable once SharedArrayBuffer alignment is fixed
+    // if (shouldAbortOperation())
+    // {
+    //     SAL_INFO("comphelper.lok", "statusIndicatorSetValue: abort requested, throwing exception");
+    //     throw css::util::CloseVetoException(
+    //         u"Operation aborted"_ustr,
+    //         css::uno::Reference<css::uno::XInterface>());
+    // }
+
     if (pStatusIndicatorCallback)
         pStatusIndicatorCallback(pStatusIndicatorCallbackData, statusIndicatorCallbackType::SetValue, percent, nullptr);
 }
@@ -313,6 +335,85 @@ void statusIndicatorFinish()
 {
     if (pStatusIndicatorCallback)
         pStatusIndicatorCallback(pStatusIndicatorCallbackData, statusIndicatorCallbackType::Finish, 0, nullptr);
+}
+
+// Helper to get current time in milliseconds (lower 32 bits for wrapping)
+static int getCurrentTimeMs32()
+{
+    return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() & 0x7FFFFFFF);
+}
+
+void setCurrentOperation(OperationType type)
+{
+    g_eCurrentOperation.store(static_cast<int>(type), std::memory_order_relaxed);
+    if (type != OperationType::None)
+    {
+        // Reset abort flag when starting a new operation
+        g_bAbortOperation.store(0, std::memory_order_relaxed);
+        // Record start time if timeout is configured
+        int timeoutMs = g_nOperationTimeoutMs.load(std::memory_order_relaxed);
+        if (timeoutMs > 0)
+        {
+            g_nOperationStartMs.store(getCurrentTimeMs32(), std::memory_order_relaxed);
+        }
+        else
+        {
+            g_nOperationStartMs.store(0, std::memory_order_relaxed);
+        }
+    }
+}
+
+OperationType getCurrentOperation()
+{
+    return static_cast<OperationType>(g_eCurrentOperation.load(std::memory_order_relaxed));
+}
+
+void setAbortOperation(bool bAbort)
+{
+    g_bAbortOperation.store(bAbort ? 1 : 0, std::memory_order_relaxed);
+    SAL_INFO("comphelper.lok", "setAbortOperation: " << bAbort);
+}
+
+bool isAbortOperation()
+{
+    return g_bAbortOperation.load(std::memory_order_relaxed) != 0;
+}
+
+void resetAbortOperation()
+{
+    g_bAbortOperation.store(0, std::memory_order_relaxed);
+    g_eCurrentOperation.store(static_cast<int>(OperationType::None), std::memory_order_relaxed);
+    g_nOperationStartMs.store(0, std::memory_order_relaxed);
+}
+
+void setOperationTimeout(int timeoutMs)
+{
+    g_nOperationTimeoutMs.store(timeoutMs, std::memory_order_relaxed);
+    SAL_INFO("comphelper.lok", "setOperationTimeout: " << timeoutMs << "ms");
+}
+
+bool isOperationTimedOut()
+{
+    int timeoutMs = g_nOperationTimeoutMs.load(std::memory_order_relaxed);
+    if (timeoutMs <= 0)
+        return false;
+
+    int startMs = g_nOperationStartMs.load(std::memory_order_relaxed);
+    if (startMs == 0)
+        return false;
+
+    int elapsed = getCurrentTimeMs32() - startMs;
+    // Handle wrap-around for 31-bit positive integers
+    if (elapsed < 0)
+        elapsed += 0x7FFFFFFF;
+
+    return elapsed >= timeoutMs;
+}
+
+bool shouldAbortOperation()
+{
+    return isAbortOperation() || isOperationTimedOut();
 }
 
 } // namespace

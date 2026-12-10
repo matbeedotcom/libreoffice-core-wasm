@@ -2776,6 +2776,9 @@ static LibreOfficeKitDocument* lo_documentLoadWithOptions(LibreOfficeKit* pThis,
             document::MacroExecMode::NEVER_EXECUTE;
 #endif
 
+        // Extract FilterName if provided in options (e.g. "FilterName=draw_pdf_import")
+        const OUString aFilterName = extractParameter(aOptions, u"FilterName");
+
         // set AsTemplate explicitly false to be able to load template files
         // as regular files, otherwise we cannot save them; it will try
         // to bring saveas dialog which cannot work with LOK case
@@ -2787,11 +2790,32 @@ static LibreOfficeKitDocument* lo_documentLoadWithOptions(LibreOfficeKit* pThis,
             comphelper::makePropertyValue(u"Silent"_ustr, !aBatch.isEmpty())
         };
 
+        // If FilterName was specified, add it as a separate media descriptor property
+        if (!aFilterName.isEmpty())
+        {
+            sal_Int32 nLen = aFilterOptions.getLength();
+            aFilterOptions.realloc(nLen + 1);
+            auto pFilterOptions = aFilterOptions.getArray();
+            pFilterOptions[nLen].Name = u"FilterName"_ustr;
+            pFilterOptions[nLen].Value <<= aFilterName;
+        }
+
         /* TODO
         sal_Int16 nUpdateDoc = document::UpdateDocMode::ACCORDING_TO_CONFIG;
         aFilterOptions[3].Name = "UpdateDocMode";
         aFilterOptions[3].Value <<= nUpdateDoc;
         */
+
+        // Debug: log MediaDescriptor before loadComponentFromURL
+        for (sal_Int32 i = 0; i < aFilterOptions.getLength(); ++i)
+        {
+            OUString aVal;
+            aFilterOptions[i].Value >>= aVal;
+            fprintf(stderr, "[LOK C++] MediaDescriptor[%d]: %s = %s\n",
+                    (int)i,
+                    OUStringToOString(aFilterOptions[i].Name, RTL_TEXTENCODING_UTF8).getStr(),
+                    OUStringToOString(aVal, RTL_TEXTENCODING_UTF8).getStr());
+        }
 
         OutputDevice::StartTrackingFontMappingUse();
 
